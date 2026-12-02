@@ -498,6 +498,103 @@ mod tests {
         }
     }
 
+    /// The canonical descriptor is the shape the digest is taken over: location +
+    /// units + days + hours. `days` is a component of it, so widening the cap to
+    /// 10 cannot make a 10-day request look like a 7-day one.
+    #[test]
+    fn the_request_key_still_carries_days_as_a_component() {
+        assert_eq!(
+            test_key("loc:Berlin", "metric", 10, 0).canonical(),
+            "loc:Berlin|units:metric|days:10|hours:0"
+        );
+    }
+
+    /// A `--days 10` run must never be served the payload written by a `--days 7`
+    /// run, and the other way round: the cached payload holds the number of days
+    /// it was fetched for, so cross-serving draws 7 rows under a tab that counted
+    /// 10. Asserted through `fetch_or_cached` — the path that actually serves —
+    /// not only through the digest.
+    #[test]
+    fn a_days_10_run_is_never_served_the_payload_of_a_days_7_run() {
+        let dir = temp_dir("days-cross-serve");
+        let seven = test_key("loc:Berlin", "metric", 7, 0);
+        let ten = test_key("loc:Berlin", "metric", 10, 0);
+        let seven_cache = Cache::with_dir(dir.clone(), &seven, Duration::from_secs(MIN_TTL_SECS));
+        let ten_cache = Cache::with_dir(dir.clone(), &ten, Duration::from_secs(MIN_TTL_SECS));
+        assert_ne!(
+            seven_cache.file_name, ten_cache.file_name,
+            "the two requests must not share a cache file"
+        );
+
+        let (data, _) = seven_cache
+            .fetch_or_cached(|| Ok("payload-days-7".into()))
+            .unwrap();
+        assert_eq!(data, "payload-days-7");
+
+        let (data, freshness) = ten_cache
+            .fetch_or_cached(|| Ok("payload-days-10".into()))
+            .unwrap();
+        assert_eq!(
+            data, "payload-days-10",
+            "the days=10 run read the days=7 payload"
+        );
+        assert!(
+            !freshness.stale,
+            "a fresh days=7 payload must not serve a days=10 run"
+        );
+
+        // And the shorter request must not read the longer one either.
+        let (data, _) = seven_cache
+            .fetch_or_cached(|| Ok("payload-days-7-again".into()))
+            .unwrap();
+        assert_eq!(
+            data, "payload-days-7",
+            "the days=7 run read the days=10 payload"
+        );
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The 60 s TTL still gates a read: an entry past it is a miss, and only the
+    /// stale fallback path may read it.
+    #[test]
+    fn an_entry_past_the_sixty_second_ttl_is_not_served_as_fresh() {
+        assert_eq!(MIN_TTL_SECS, 60);
+        let dir = temp_dir("ttl");
+        let key = test_key("loc:Berlin", "metric", 10, 0);
+        let cache = Cache::with_dir(dir.clone(), &key, Duration::from_secs(MIN_TTL_SECS));
+        cache.write("payload");
+        assert_eq!(cache.read_fresh().as_deref(), Some("payload"));
+
+        #[cfg(unix)]
+        {
+            let path = dir.join(&cache.file_name);
+            let past = std::time::SystemTime::now() - Duration::from_secs(MIN_TTL_SECS + 1);
+            let secs = past
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let ts = libc::timespec {
+                tv_sec: secs as libc::c_long,
+                tv_nsec: 0,
+            };
+            let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), &ts, 0) },
+                0
+            );
+
+            assert_eq!(
+                cache.read_fresh(),
+                None,
+                "the TTL gate must refuse a past entry"
+            );
+            assert_eq!(cache.read_stale().as_deref(), Some("payload"));
+        }
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn fresh_fetch_is_not_stale() {
         let dir = temp_dir("fresh");

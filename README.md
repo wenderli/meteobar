@@ -140,7 +140,7 @@ The screenshot shows every section, with `--tooltip-format both --days 4 --hours
 | `--city-name <NAME>` | text | coordinates | Display name for `--lat`/`--lon` |
 | `--format <TEMPLATE>` | template | `{icon} {temp}°` | Bar text. See the placeholders below |
 | `--tooltip-format <FMT>` | `days`, `hours`, `both` | `days` | What the tooltip lists |
-| `--days <N>` | 1-7 | `3` | Days in the tooltip |
+| `--days <N>` | 1-10 | `3` | Days in the tooltip |
 | `--hours <N>` | 0-24 | `0` | Hours in the tooltip |
 | `--units <UNITS>` | `metric`, `imperial` | `metric` | Unit system |
 | `--temperature-unit <UNIT>` | `celsius`, `fahrenheit` | follows `--units` | Temperature unit on its own |

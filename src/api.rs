@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// Cap on a single API response body. Both endpoints answer in a few KiB —
-/// clap caps a request at `--days 7 --hours 24` — so this is three orders of
+/// clap caps a request at `--days 10 --hours 24` — so this is three orders of
 /// magnitude above anything legitimate, and still bounded.
 const RESPONSE_LIMIT: u64 = 2 * 1024 * 1024;
 

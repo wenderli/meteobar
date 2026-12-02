@@ -148,23 +148,75 @@ fn closing_returns_to_the_default_tab() {
 #[test]
 fn the_days_request_cannot_exceed_what_the_core_accepts() {
     // The panel asks for the widest range the core publishes, and the daily tab
-    // labels the entries the payload actually carries. The cap lives in clap; the
-    // QML side cannot raise it without touching src/, which this change may not.
+    // labels the entries the payload actually carries. The cap lives in clap: the
+    // QML constant is a request, not a permission, so a request wider than the
+    // cap is a rejected argv (an error payload), never a longer forecast. Both
+    // sides are pinned here and must move together in the same commit.
     assert!(
         PANEL.contains("\"--days\", root.tabDays"),
         "buildCmd must use the tab constant rather than a literal"
     );
     assert!(
-        PANEL.contains("readonly property string tabDays: \"7\""),
-        "7 is the widest the core accepts"
+        PANEL.contains("readonly property string tabDays: \"10\""),
+        "10 is the widest the core accepts"
     );
     assert!(
-        CORE.contains("range(1..=7)"),
+        CORE.contains("range(1..=10)"),
         "the core's cap must stay the source of truth"
     );
     assert!(
         PANEL.contains("function tabLabel(name)"),
         "the daily label must follow the entries, not the request"
+    );
+}
+
+#[test]
+fn the_readme_declares_the_same_days_cap_as_the_core() {
+    // The README is the only surface that declares the range to users: --help
+    // prints the default, never the cap. Both numbers are read from the files
+    // rather than hardcoded here, so a README that drifts from clap's cap fails
+    // instead of promising a window the binary rejects.
+    let row = include_str!("../README.md")
+        .lines()
+        .find(|line| line.contains("`--days <N>`"))
+        .expect("the configuration table must document --days");
+    let columns: Vec<String> = row
+        .split('|')
+        .map(|column| column.trim().to_string())
+        .collect();
+
+    let attr = CORE[..CORE
+        .find("\n    days: u8")
+        .expect("--days must be a clap arg")]
+        .lines()
+        .last()
+        .expect("the --days attribute line must precede the arg")
+        .to_string();
+    // "value_parser!(u8)" carries a digit of its own, so the default and the cap
+    // are read on either side of it instead of from the whole attribute line.
+    let parser_at = attr
+        .find("value_parser")
+        .expect("the cap must come from a value_parser");
+    let range_at = attr
+        .find("range(")
+        .expect("clap must declare a range for --days");
+
+    fn numbers(text: &str) -> Vec<u32> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse::<u32>().unwrap())
+            .collect()
+    }
+
+    assert_eq!(
+        numbers(&columns[2]),
+        numbers(&attr[range_at..]),
+        "the documented range must equal the cap clap accepts"
+    );
+    assert_eq!(
+        numbers(&columns[3]),
+        numbers(&attr[..parser_at]),
+        "the documented default must equal clap's default_value_t"
     );
 }
 
