@@ -391,6 +391,74 @@ Panel {
     + "|" + temperatureUnitSetting + "|" + windSpeedUnitSetting
   onFetchKeyChanged: Qt.callLater(refresh)
 
+  // ---- tabs (OneBox-style) ---------------------------------------------------
+  // The Google weather block keeps its hero and its footer fixed and swaps only
+  // the block between them, so comparing two views never moves the reading the
+  // user is still looking at. Same here: hero, strip and footer stay, only the
+  // content below the strip changes.
+  //
+  // A tab is a view of the report that is already parsed, never a request.
+  // `fetchKey` above is the only thing that drives a fetch and the active tab is
+  // deliberately NOT part of it: if it were, every click on the strip would be a
+  // network call, the panel would blank out on the first failure, and the cache
+  // key would change for content that is already in memory.
+  readonly property var tabOrder: ["resumo", "hourly", "daily"]
+  readonly property string defaultTab: "resumo"
+  property string activeTab: defaultTab
+
+  // The widest request the core accepts: clap caps --days at 1..=7 (src/main.rs),
+  // so asking for 10 is a rejected argv that publishes an error payload, not a
+  // ten-day forecast. This is the whole QML side of the panel, so the cap stays
+  // in the core and the label follows the entries instead of the request.
+  readonly property string tabDays: "7"
+
+  // Accent for the active tab, derived the way the field's accent is: a hardcoded
+  // hex would read wrong on a light theme and on a monochrome colorMode.
+  readonly property color tabAccent: panelColored ? Commons.Color.accent : Qt.darker(fg, 1.4)
+
+  function setTab(name) {
+    // An unknown name keeps the current view. A typo through IPC must not empty
+    // the content area, and the strip has no fourth tab to fall off into.
+    if (tabOrder.indexOf(name) < 0) return
+    root.activeTab = name
+  }
+
+  // Left/Right walk the strip in order, clamped at both ends.
+  function stepTab(delta) {
+    var i = tabOrder.indexOf(root.activeTab)
+    if (i < 0) return
+    root.setTab(tabOrder[Math.max(0, Math.min(tabOrder.length - 1, i + delta))])
+  }
+
+  function tabLabel(name) {
+    if (name === "hourly") return "Por hora"
+    // N is what the payload actually carries, not what was asked for: a cached
+    // payload can be shorter than the request, and a tab that promises days it
+    // cannot draw is worse than one that reports what it has.
+    if (name === "daily") return String(dailyEntries.length) + " dias"
+    return "Resumo"
+  }
+
+  // The glance view: the hour you are in and the day you are living, read off
+  // the same report the other two tabs render in full. No new request, no new
+  // formatting rules — the labels come from the core's own dayLabel/hourLabel.
+  function resumoRows() {
+    var rows = []
+    if (hourlyEntries.length > 0) {
+      var h = hourlyEntries[0]
+      rows.push({ label: hourLabel(h.time), icon: String(h.icon),
+        value: Math.round(h.temperature) + "°", precip: h.precip_pct })
+    }
+    if (dailyEntries.length > 0) {
+      var d = dailyEntries[0]
+      rows.push({ label: dayLabel(d, 0), icon: String(d.icon),
+        value: Math.round(d.temperature_min) + "° / " + Math.round(d.temperature_max) + "°",
+        precip: d.precip_pct })
+    }
+    return rows
+  }
+
+
   // Open with fresh data. open/close/toggle shadow the Panel base so every
   // path — bar click, IPC, summon routing, outside-click dismiss — lands here.
   function open() {
@@ -420,6 +488,11 @@ Panel {
     function hide(): void { root.close() }
     function toggle(): void { root.toggle() }
     function refresh(): void { root.refresh() }
+    // Not a fetch: the panel already has the report, so this only changes which
+    // view of it is drawn. `tab` lives here because the base ShellIpc exposes
+    // only open/close/show/hide/toggle, and manageIpc: false turns that handler
+    // off — this is the only surface the plugin owns.
+    function tab(name): void { root.setTab(name) }
   }
 
   // Entrance sweep for the daily range bars: each segment grows from its min
@@ -436,6 +509,9 @@ Panel {
     // edit: nothing may keep searching behind a hidden panel, and the next
     // open must land on the key catcher, not on a blocked one.
     else if (editingLocation) cancelEditingLocation()
+    // Closing also returns to the default view: a panel reopened for a glance
+    // must not land on whichever tab the last reading left behind.
+    if (!opened) root.setTab(root.defaultTab)
   }
 
   NumberAnimation {
@@ -493,7 +569,7 @@ Panel {
   }
 
   function buildCmd() {
-    var cmd = ["meteobar", "--output", "json", "--days", "6", "--hours", "12",
+    var cmd = ["meteobar", "--output", "json", "--days", root.tabDays, "--hours", "12",
                "--units", unitsSetting, "--icons", iconSetSetting]
     // Sent only when overridden, so "follow" keeps whatever --units implies
     // and the command stays identical to before for anyone not using these.
@@ -790,6 +866,12 @@ Panel {
       blocked: root.editingLocation
       onCloseRequested: root.editingLocation ? root.cancelEditingLocation() : root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
+      // Tab/Backtab stay panel navigation (above). Left/Right are the tabs: the
+      // host routes the arrows to moveRequested, so this is the hook, and the
+      // handler needs no gate of its own because `blocked` above already short-
+      // circuits every signal while the location field is being typed in -- and
+      // "r" still refreshes through onTextKey below.
+      onMoveRequested: function(dx, dy) { if (dx !== 0) root.stepTab(dx) }
       onTextKey: function(t) { if (t === "r") root.refresh() }
       onReturnRequested: root.startEditingLocation()
 
@@ -1314,6 +1396,72 @@ Panel {
             }
           }
 
+          // ---- Tab strip: the view that swaps, hero and footer stay. ---------
+          // Every tab is on the strip even when its section is empty: a tab that
+          // disappears moves the row the user is aiming at, and an error payload
+          // would take the navigation with it. The whole control is the hit area
+          // (the MouseArea covers the full item), so a click does not have to
+          // land on the glyph itself.
+          Item {
+            width: parent.width
+            height: tabStrip.implicitHeight
+
+            Row {
+              id: tabStrip
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.tabOrder
+
+                Item {
+                  id: tabItem
+                  required property var modelData
+
+                  readonly property bool isActive: root.activeTab === modelData
+                  readonly property bool isHot: tabHover.containsMouse
+                  // The host's control states, not a hand-picked tint: a selected
+                  // tab must read as the theme's selected state, and a hardcoded
+                  // hex would break on a light theme or on a monochrome colorMode.
+                  // BorderSurface is how every control in this file draws itself
+                  // (the location field above), so the tab inherits the theme's
+                  // border widths, gradients and alphas instead of inventing a line.
+                  readonly property var borderSpec: Border.controlSpec(
+                    isActive ? "selected" : "normal", root.fg, root.tabAccent)
+
+                  width: tabText.implicitWidth + 2 * Style.spacing.controlPaddingX
+                  height: tabText.implicitHeight + 2 * Style.spacing.controlPaddingY
+
+                  BorderSurface {
+                    anchors.fill: parent
+                    color: isActive ? Style.selectedFillFor(root.fg, root.tabAccent)
+                                    : Style.controlFill(false, isHot, root.fg, root.tabAccent)
+                    borderSpec: tabItem.borderSpec
+                    radius: Style.cornerRadius
+                  }
+
+                  Text {
+                    id: tabText
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: root.tabLabel(modelData)
+                    color: isActive ? root.tabAccent : Qt.darker(root.fg, 1.4)
+                    font.family: root.fontFam
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: isActive
+                  }
+
+                  MouseArea {
+                    id: tabHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: function(event) { root.setTab(modelData) }
+                  }
+                }
+              }
+            }
+          }
+
           Text {
             textFormat: Text.PlainText
             visible: !root.hasData && root.errorMessage === ""
@@ -1324,218 +1472,367 @@ Panel {
             font.italic: true
           }
 
-          // ---- Hourly strip: next ~12 hours, evenly distributed columns.
-          PanelSeparator {
-            visible: root.hourlyEntries.length > 0
-            foreground: root.fg
+          // ---- Tab content: the view that swaps ------------------------------
+          // Only the active tab is instantiated. A Loader rather than
+          // visible: false, because an inactive tab must not keep its Repeater
+          // delegates alive measuring a panel height for content nobody is
+          // reading, and the Column would still count the gap between three
+          // sections. Everything below reads the report that is already parsed:
+          // nothing here calls refresh(), so changing a tab is never a request.
+          Loader {
+            width: contentScroll.width
+            active: root.activeTab === "resumo"
+            sourceComponent: resumoTab
           }
 
-          PanelSectionHeader {
-            visible: root.hourlyEntries.length > 0
-            text: "NEXT " + root.hourlyEntries.length + " HOURS"
-            foreground: root.fg
-            fontFamily: root.fontFam
+          Loader {
+            width: contentScroll.width
+            active: root.activeTab === "hourly"
+            sourceComponent: hourlyTab
           }
 
-          Item {
-            visible: root.hourlyEntries.length > 0
-            width: parent.width
-            height: Style.space(66)
+          Loader {
+            width: contentScroll.width
+            active: root.activeTab === "daily"
+            sourceComponent: dailyTab
+          }
 
-            Repeater {
-              model: root.hourlyEntries
+          Component {
+            id: resumoTab
+            Column {
+              width: contentScroll.width
+              spacing: Style.space(8)
+
+              PanelSectionHeader {
+                text: "AGORA"
+                foreground: root.fg
+                fontFamily: root.fontFam
+              }
 
               Column {
-                id: hourCell
-                required property var modelData
-                required property int index
-                x: index * (parent.width / Math.max(1, root.hourlyEntries.length))
-                width: parent.width / Math.max(1, root.hourlyEntries.length)
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: Style.space(4)
+                width: parent.width
+                spacing: Style.space(6)
 
-                Text {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  textFormat: Text.PlainText
-                  text: root.hourLabel(hourCell.modelData.time)
-                  color: Qt.darker(root.fg, 1.55)
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.caption
+                Repeater {
+                  model: root.resumoRows()
+
+                  Row {
+                    id: resumoRow
+                    required property var modelData
+                    width: parent.width
+                    height: Style.space(24)
+                    spacing: Style.space(8)
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: Style.space(56)
+                      textFormat: Text.PlainText
+                      text: resumoRow.modelData.label.toUpperCase()
+                      color: Qt.darker(root.fg, 1.55)
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.caption
+                      font.letterSpacing: 1
+                    }
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: resumoRow.modelData.icon
+                      color: root.fg
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.iconLarge
+                    }
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: resumoRow.modelData.value
+                      color: root.fg
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      // Same rule as the two lists: a rain chance too small to act
+                      // on is not drawn, so the three tabs read alike.
+                      text: (resumoRow.modelData.precip !== null
+                             && resumoRow.modelData.precip !== undefined
+                             && resumoRow.modelData.precip >= 10)
+                        ? "󰖗 " + resumoRow.modelData.precip + "%" : ""
+                      color: root.precipColor(resumoRow.modelData.precip || 0)
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.caption
+                    }
+                  }
                 }
-                Text {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  textFormat: Text.PlainText
-                  text: hourCell.modelData.icon
-                  color: root.fg
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.iconLarge
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  text: Math.round(hourCell.modelData.temperature) + "°"
-                  color: root.fg
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.bodySmall
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  // Blank placeholder keeps every column the same height.
-                  text: (hourCell.modelData.precip_pct !== null
-                         && hourCell.modelData.precip_pct !== undefined
-                         && hourCell.modelData.precip_pct >= 10)
-                    ? hourCell.modelData.precip_pct + "%" : " "
-                  color: root.precipColor(hourCell.modelData.precip_pct || 0)
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.caption
-                }
+              }
+
+              Text {
+                // An empty section still answers. The tab is on the strip, so the
+                // user is looking at it, and a tab that renders nothing reads as a
+                // broken panel rather than a forecast without data. It never
+                // competes with the error below: an error is the more specific
+                // answer, and the placeholder only appears when there is none.
+                visible: root.hasData && root.resumoRows().length === 0 && root.errorMessage === ""
+                textFormat: Text.PlainText
+                text: "Sem dados"
+                color: Qt.darker(root.fg, 1.55)
+                font.family: root.fontFam
+                font.pixelSize: Style.font.bodySmall
+                font.italic: true
               }
             }
           }
 
-          // ---- Daily forecast: day, glyph, rain chance, min–max range bar.
-          PanelSeparator {
-            visible: root.dailyEntries.length > 0
-            foreground: root.fg
-          }
+          Component {
+            id: hourlyTab
+            Column {
+              width: contentScroll.width
+              spacing: Style.space(8)
 
-          PanelSectionHeader {
-            visible: root.dailyEntries.length > 0
-            text: "NEXT " + root.dailyEntries.length + " DAYS"
-            foreground: root.fg
-            fontFamily: root.fontFam
-          }
+              // ---- Hourly strip: next ~12 hours, evenly distributed columns.
+              PanelSeparator {
+                visible: root.hourlyEntries.length > 0
+                foreground: root.fg
+              }
 
-          Column {
-            visible: root.dailyEntries.length > 0
-            width: parent.width
-            spacing: Style.space(9)
-
-            Repeater {
-              model: root.dailyEntries
+              PanelSectionHeader {
+                visible: root.hourlyEntries.length > 0
+                text: "NEXT " + root.hourlyEntries.length + " HOURS"
+                foreground: root.fg
+                fontFamily: root.fontFam
+              }
 
               Item {
-                id: dayRow
-                required property var modelData
-                required property int index
+                visible: root.hourlyEntries.length > 0
                 width: parent.width
-                height: Style.space(20)
+                height: Style.space(66)
 
-                readonly property int tempColW: Style.space(30)
-                readonly property int barW: Style.space(104)
-                readonly property int gap: Style.space(8)
+                Repeater {
+                  model: root.hourlyEntries
 
-                Text {
-                  anchors.left: parent.left
-                  anchors.leftMargin: Style.space(12)
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: Style.space(58)
-                  elide: Text.ElideRight
-                  textFormat: Text.PlainText
-                  text: root.dayLabel(dayRow.modelData, dayRow.index).toUpperCase()
-                  color: Qt.darker(root.fg, 1.4)
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.caption
-                  font.letterSpacing: 1
-                }
+                  Column {
+                    id: hourCell
+                    required property var modelData
+                    required property int index
+                    x: index * (parent.width / Math.max(1, root.hourlyEntries.length))
+                    width: parent.width / Math.max(1, root.hourlyEntries.length)
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Style.space(4)
 
-                Text {
-                  x: Style.space(76)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: dayRow.modelData.icon
-                  color: root.fg
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.title
-                }
-
-                Text {
-                  textFormat: Text.PlainText
-                  x: Style.space(104)
-                  anchors.verticalCenter: parent.verticalCenter
-                  text: (dayRow.modelData.precip_pct !== null
-                         && dayRow.modelData.precip_pct !== undefined
-                         && dayRow.modelData.precip_pct >= 10)
-                    ? "󰖗 " + dayRow.modelData.precip_pct + "%" : ""
-                  color: root.precipColor(dayRow.modelData.precip_pct || 0)
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.caption
-                }
-
-                Text {
-                  textFormat: Text.PlainText
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(12)
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: dayRow.tempColW
-                  horizontalAlignment: Text.AlignRight
-                  text: Math.round(dayRow.modelData.temperature_max) + "°"
-                  color: root.heatColor
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.body
-                }
-
-                // Min–max span within the week's overall range.
-                Item {
-                  id: rangeBar
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(12) + dayRow.tempColW + dayRow.gap
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: dayRow.barW
-                  height: Style.space(4)
-
-                  Rectangle {
-                    anchors.fill: parent
-                    radius: height / 2
-                    color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.15)
-                  }
-
-                  Rectangle {
-                    id: rangeFill
-                    readonly property real loFrac: (dayRow.modelData.temperature_min - root.tempRange.lo) / root.tempRange.span
-                    readonly property real hiFrac: (dayRow.modelData.temperature_max - root.tempRange.lo) / root.tempRange.span
-                    readonly property real fullWidth: Math.max(Style.space(4), rangeBar.width * Math.max(0, Math.min(1, hiFrac) - Math.max(0, loFrac)))
-                    // Anchored at the min edge; on open the segment grows from
-                    // there toward its warm end (openProgress 0 → 1).
-                    x: rangeBar.width * Math.max(0, Math.min(1, loFrac))
-                    width: fullWidth * root.openProgress
-                    height: parent.height
-                    radius: height / 2
-
-                    // Temperature currently reached by the painted edge,
-                    // derived from the ACTUAL animated width rather than from
-                    // openProgress. Without this the gradient always spans the
-                    // final two colors, so a partial bar squeezes the whole
-                    // ramp into it and the colors slide as it grows; deriving
-                    // the end stop from the width keeps every point of the bar
-                    // at its own temperature and merely uncovers the ramp.
-                    readonly property real shownFrac: fullWidth > 0 ? width / fullWidth : 0
-                    readonly property real shownHiFrac: loFrac + (hiFrac - loFrac) * Math.max(0, Math.min(1, shownFrac))
-
-                    // Ends tinted to match the min/max read-outs: the bar runs
-                    // from this day's cold end to its warm end on the shared
-                    // week scale.
-                    gradient: Gradient {
-                      orientation: Gradient.Horizontal
-                      GradientStop { position: 0; color: root.warmthColor(rangeFill.loFrac) }
-                      GradientStop { position: 1; color: root.warmthColor(rangeFill.shownHiFrac) }
+                    Text {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      textFormat: Text.PlainText
+                      text: root.hourLabel(hourCell.modelData.time)
+                      color: Qt.darker(root.fg, 1.55)
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.caption
+                    }
+                    Text {
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      textFormat: Text.PlainText
+                      text: hourCell.modelData.icon
+                      color: root.fg
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.iconLarge
+                    }
+                    Text {
+                      textFormat: Text.PlainText
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      text: Math.round(hourCell.modelData.temperature) + "°"
+                      color: root.fg
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                    Text {
+                      textFormat: Text.PlainText
+                      anchors.horizontalCenter: parent.horizontalCenter
+                      // Blank placeholder keeps every column the same height.
+                      text: (hourCell.modelData.precip_pct !== null
+                             && hourCell.modelData.precip_pct !== undefined
+                             && hourCell.modelData.precip_pct >= 10)
+                        ? hourCell.modelData.precip_pct + "%" : " "
+                      color: root.precipColor(hourCell.modelData.precip_pct || 0)
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.caption
                     }
                   }
                 }
+              }
 
-                Text {
-                  textFormat: Text.PlainText
-                  anchors.right: parent.right
-                  anchors.rightMargin: Style.space(12) + dayRow.tempColW + dayRow.gap + dayRow.barW + dayRow.gap
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: dayRow.tempColW
-                  horizontalAlignment: Text.AlignRight
-                  text: Math.round(dayRow.modelData.temperature_min) + "°"
-                  color: root.coldColor
-                  font.family: root.fontFam
-                  font.pixelSize: Style.font.bodySmall
+              Text {
+                visible: root.hasData && root.hourlyEntries.length === 0 && root.errorMessage === ""
+                textFormat: Text.PlainText
+                text: "Sem dados"
+                color: Qt.darker(root.fg, 1.55)
+                font.family: root.fontFam
+                font.pixelSize: Style.font.bodySmall
+                font.italic: true
+              }
+            }
+          }
+
+          Component {
+            id: dailyTab
+            Column {
+              width: contentScroll.width
+              spacing: Style.space(8)
+
+              // ---- Daily forecast: day, glyph, rain chance, min–max range bar.
+              PanelSeparator {
+                visible: root.dailyEntries.length > 0
+                foreground: root.fg
+              }
+
+              PanelSectionHeader {
+                visible: root.dailyEntries.length > 0
+                text: "NEXT " + root.dailyEntries.length + " DAYS"
+                foreground: root.fg
+                fontFamily: root.fontFam
+              }
+
+              Column {
+                visible: root.dailyEntries.length > 0
+                width: parent.width
+                spacing: Style.space(9)
+
+                Repeater {
+                  model: root.dailyEntries
+
+                  Item {
+                    id: dayRow
+                    required property var modelData
+                    required property int index
+                    width: parent.width
+                    height: Style.space(20)
+
+                    readonly property int tempColW: Style.space(30)
+                    readonly property int barW: Style.space(104)
+                    readonly property int gap: Style.space(8)
+
+                    Text {
+                      anchors.left: parent.left
+                      anchors.leftMargin: Style.space(12)
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: Style.space(58)
+                      elide: Text.ElideRight
+                      textFormat: Text.PlainText
+                      text: root.dayLabel(dayRow.modelData, dayRow.index).toUpperCase()
+                      color: Qt.darker(root.fg, 1.4)
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.caption
+                      font.letterSpacing: 1
+                    }
+
+                    Text {
+                      x: Style.space(76)
+                      anchors.verticalCenter: parent.verticalCenter
+                      textFormat: Text.PlainText
+                      text: dayRow.modelData.icon
+                      color: root.fg
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.title
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      x: Style.space(104)
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: (dayRow.modelData.precip_pct !== null
+                             && dayRow.modelData.precip_pct !== undefined
+                             && dayRow.modelData.precip_pct >= 10)
+                        ? "󰖗 " + dayRow.modelData.precip_pct + "%" : ""
+                      color: root.precipColor(dayRow.modelData.precip_pct || 0)
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.caption
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(12)
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: dayRow.tempColW
+                      horizontalAlignment: Text.AlignRight
+                      text: Math.round(dayRow.modelData.temperature_max) + "°"
+                      color: root.heatColor
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.body
+                    }
+
+                    // Min–max span within the week's overall range.
+                    Item {
+                      id: rangeBar
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(12) + dayRow.tempColW + dayRow.gap
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: dayRow.barW
+                      height: Style.space(4)
+
+                      Rectangle {
+                        anchors.fill: parent
+                        radius: height / 2
+                        color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.15)
+                      }
+
+                      Rectangle {
+                        id: rangeFill
+                        readonly property real loFrac: (dayRow.modelData.temperature_min - root.tempRange.lo) / root.tempRange.span
+                        readonly property real hiFrac: (dayRow.modelData.temperature_max - root.tempRange.lo) / root.tempRange.span
+                        readonly property real fullWidth: Math.max(Style.space(4), rangeBar.width * Math.max(0, Math.min(1, hiFrac) - Math.max(0, loFrac)))
+                        // Anchored at the min edge; on open the segment grows from
+                        // there toward its warm end (openProgress 0 → 1).
+                        x: rangeBar.width * Math.max(0, Math.min(1, loFrac))
+                        width: fullWidth * root.openProgress
+                        height: parent.height
+                        radius: height / 2
+
+                        // Temperature currently reached by the painted edge,
+                        // derived from the ACTUAL animated width rather than from
+                        // openProgress. Without this the gradient always spans the
+                        // final two colors, so a partial bar squeezes the whole
+                        // ramp into it and the colors slide as it grows; deriving
+                        // the end stop from the width keeps every point of the bar
+                        // at its own temperature and merely uncovers the ramp.
+                        readonly property real shownFrac: fullWidth > 0 ? width / fullWidth : 0
+                        readonly property real shownHiFrac: loFrac + (hiFrac - loFrac) * Math.max(0, Math.min(1, shownFrac))
+
+                        // Ends tinted to match the min/max read-outs: the bar runs
+                        // from this day's cold end to its warm end on the shared
+                        // week scale.
+                        gradient: Gradient {
+                          orientation: Gradient.Horizontal
+                          GradientStop { position: 0; color: root.warmthColor(rangeFill.loFrac) }
+                          GradientStop { position: 1; color: root.warmthColor(rangeFill.shownHiFrac) }
+                        }
+                      }
+                    }
+
+                    Text {
+                      textFormat: Text.PlainText
+                      anchors.right: parent.right
+                      anchors.rightMargin: Style.space(12) + dayRow.tempColW + dayRow.gap + dayRow.barW + dayRow.gap
+                      anchors.verticalCenter: parent.verticalCenter
+                      width: dayRow.tempColW
+                      horizontalAlignment: Text.AlignRight
+                      text: Math.round(dayRow.modelData.temperature_min) + "°"
+                      color: root.coldColor
+                      font.family: root.fontFam
+                      font.pixelSize: Style.font.bodySmall
+                    }
+                  }
                 }
+              }
+
+              Text {
+                // Same rule as the other two tabs: an empty section still answers,
+                // and the error below wins because it is the more specific answer.
+                visible: root.hasData && root.dailyEntries.length === 0 && root.errorMessage === ""
+                textFormat: Text.PlainText
+                text: "Sem dados"
+                color: Qt.darker(root.fg, 1.55)
+                font.family: root.fontFam
+                font.pixelSize: Style.font.bodySmall
+                font.italic: true
               }
             }
           }
