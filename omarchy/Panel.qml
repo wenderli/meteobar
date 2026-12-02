@@ -406,11 +406,12 @@ Panel {
   readonly property string defaultTab: "resumo"
   property string activeTab: defaultTab
 
-  // The widest request the core accepts: clap caps --days at 1..=7 (src/main.rs),
-  // so asking for 10 is a rejected argv that publishes an error payload, not a
-  // ten-day forecast. This is the whole QML side of the panel, so the cap stays
-  // in the core and the label follows the entries instead of the request.
-  readonly property string tabDays: "7"
+  // The widest request the core accepts: clap caps --days at 1..=10 (src/main.rs),
+  // and this constant must match it — a request wider than the cap is a rejected
+  // argv that publishes an error payload, not a longer forecast. Both sides move
+  // together in the same commit (tests/tab_strip_qml.rs pins both). The label
+  // below still follows the entries the payload actually carries, not this number.
+  readonly property string tabDays: "10"
 
   // Accent for the active tab, derived the way the field's accent is: a hardcoded
   // hex would read wrong on a light theme and on a monochrome colorMode.

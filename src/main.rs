@@ -46,7 +46,7 @@ struct Cli {
     #[arg(long, value_enum, default_value_t = TooltipFormat::Days)]
     tooltip_format: TooltipFormat,
 
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=7))]
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=10))]
     days: u8,
 
     #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=24))]
