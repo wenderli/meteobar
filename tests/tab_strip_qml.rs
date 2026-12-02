@@ -171,6 +171,56 @@ fn the_days_request_cannot_exceed_what_the_core_accepts() {
 }
 
 #[test]
+fn the_readme_declares_the_same_days_cap_as_the_core() {
+    // The README is the only surface that declares the range to users: --help
+    // prints the default, never the cap. Both numbers are read from the files
+    // rather than hardcoded here, so a README that drifts from clap's cap fails
+    // instead of promising a window the binary rejects.
+    let row = include_str!("../README.md")
+        .lines()
+        .find(|line| line.contains("`--days <N>`"))
+        .expect("the configuration table must document --days");
+    let columns: Vec<String> = row
+        .split('|')
+        .map(|column| column.trim().to_string())
+        .collect();
+
+    let attr = CORE[..CORE
+        .find("\n    days: u8")
+        .expect("--days must be a clap arg")]
+        .lines()
+        .last()
+        .expect("the --days attribute line must precede the arg")
+        .to_string();
+    // "value_parser!(u8)" carries a digit of its own, so the default and the cap
+    // are read on either side of it instead of from the whole attribute line.
+    let parser_at = attr
+        .find("value_parser")
+        .expect("the cap must come from a value_parser");
+    let range_at = attr
+        .find("range(")
+        .expect("clap must declare a range for --days");
+
+    fn numbers(text: &str) -> Vec<u32> {
+        text.split(|c: char| !c.is_ascii_digit())
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse::<u32>().unwrap())
+            .collect()
+    }
+
+    assert_eq!(
+        numbers(&columns[2]),
+        numbers(&attr[range_at..]),
+        "the documented range must equal the cap clap accepts"
+    );
+    assert_eq!(
+        numbers(&columns[3]),
+        numbers(&attr[..parser_at]),
+        "the documented default must equal clap's default_value_t"
+    );
+}
+
+#[test]
 fn the_strip_is_reachable_over_ipc() {
     // The base ShellIpc exposes only open/close/show/hide/toggle, and manageIpc:
     // false turns that handler off, so the plugin's own handler is the only
