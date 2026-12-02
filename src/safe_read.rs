@@ -33,7 +33,7 @@ use std::path::Path;
 /// A config or theme: generous against any real one, small against a machine.
 pub const CONFIG_LIMIT: u64 = 256 * 1024;
 /// The response cache: one weather payload this program wrote. The largest a
-/// run can ask for is `--days 7 --hours 24`, which clap caps, and that entry
+/// run can ask for is `--days 10 --hours 24`, which clap caps, and that entry
 /// measures a few KiB — so this sits an order of magnitude above the worst
 /// legitimate case.
 pub const STATE_LIMIT: u64 = 64 * 1024;
