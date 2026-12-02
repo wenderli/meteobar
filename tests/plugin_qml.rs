@@ -155,9 +155,12 @@ fn the_location_is_persisted_through_the_bar_facade() {
         PANEL.contains("var api = root.bar ? root.bar.shell : null"),
         "the persist path must read the facade from bar.shell"
     );
+    // The entry is keyed by the plugin id, which on this fork is
+    // `wenderli.meteobar`; `author: "mryll"` in manifest.json stays as the MIT
+    // credit and is not the key the facade is asked to update.
     assert!(
-        PANEL.contains(r#"api.updateEntryInline("mryll.meteobar", next)"#),
-        "the facade must be asked to update this widget's own entry"
+        PANEL.contains(r#"api.updateEntryInline("wenderli.meteobar", next)"#),
+        "the facade must be asked to update this widget's own entry, under the fork id"
     );
     assert!(
         !PANEL.contains("property var shell") && !BAR_WIDGET.contains("property var shell"),
