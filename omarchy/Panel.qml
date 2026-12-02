@@ -491,8 +491,11 @@ Panel {
     // Not a fetch: the panel already has the report, so this only changes which
     // view of it is drawn. `tab` lives here because the base ShellIpc exposes
     // only open/close/show/hide/toggle, and manageIpc: false turns that handler
-    // off — this is the only surface the plugin owns.
-    function tab(name): void { root.setTab(name) }
+    // off — this is the only surface the plugin owns. The argument must be typed:
+    // quickshell 0.3.2 reads an untyped parameter as QVariant, which cannot
+    // cross IPC, so the function is never registered and `omarchy-shell … tab`
+    // answers "Function not found."
+    function tab(name: string): void { root.setTab(name) }
   }
 
   // Entrance sweep for the daily range bars: each segment grows from its min

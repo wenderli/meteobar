@@ -44,7 +44,20 @@ fn a_tab_change_is_a_view_and_never_a_request() {
     );
 
     let setter_start = PANEL.find("function setTab(name) {").expect("setTab must exist");
-    let setter_body = &PANEL[setter_start..PANEL.find("\n  }", setter_start).unwrap()];
+    // str::find takes no start offset: searching from setter_start means
+    // searching inside the slice that starts there. Otherwise "\n  }" matches
+    // the first brace of the file, the end lands before the start, and the
+    // assertion is vacuous.
+    let rest = &PANEL[setter_start..];
+    let setter_body = &rest[..rest.find("\n  }").expect("setTab must have its closing brace")];
+    assert!(
+        !setter_body.is_empty(),
+        "the slice must capture a real body, not an empty range"
+    );
+    assert!(
+        setter_body.contains("root.activeTab"),
+        "the slice must be the setter body itself"
+    );
     assert!(
         !setter_body.contains("refresh"),
         "switching a tab must not fetch"
@@ -161,7 +174,9 @@ fn the_strip_is_reachable_over_ipc() {
     // false turns that handler off, so the plugin's own handler is the only
     // surface a tab can be exposed on.
     assert!(
-        PANEL.contains("function tab(name): void { root.setTab(name) }"),
-        "IPC must expose the same validating setter as the click does"
+        PANEL.contains("function tab(name: string): void { root.setTab(name) }"),
+        "IPC must expose the same validating setter as the click does, with a typed \
+         argument — quickshell 0.3.2 rejects an untyped (QVariant) argument across IPC \
+         and never registers the function"
     );
 }
