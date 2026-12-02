@@ -10,8 +10,8 @@ import qs.Ui
 // `meteobar --output json` (structured, no markup); this file only renders.
 Panel {
   id: root
-  moduleName: "mryll.meteobar"
-  ipcTarget: "mryll.meteobar"
+  moduleName: "wenderli.meteobar"
+  ipcTarget: "wenderli.meteobar"
   manageIpc: false
 
   property var anchorItem: null
@@ -105,7 +105,7 @@ Panel {
     // intact instead, so nothing typed is lost.
     var api = root.bar ? root.bar.shell : null
     var wrote = (api && typeof api.updateEntryInline === "function")
-      ? api.updateEntryInline("mryll.meteobar", next) === true
+      ? api.updateEntryInline("wenderli.meteobar", next) === true
       : false
     if (!wrote) {
       console.warn("meteobar: the shell did not accept the location write; the field stays open")
