@@ -512,6 +512,8 @@ mod tests {
                 temperature_2m: vec![12.0],
                 weather_code: vec![61],
                 precipitation_probability: vec![70],
+                wind_speed_10m: vec![14.0],
+                wind_direction_10m: vec![225.0],
             }),
             timezone: "UTC".into(),
             utc_offset_seconds: Some(0),
@@ -824,6 +826,8 @@ mod tests {
             weather_code: 61,
             is_day: true,
             precip_pct: Some(45),
+            wind_speed: None,
+            wind_direction_deg: None,
         }];
         let line = &build_hourly_lines(
             &slots,
