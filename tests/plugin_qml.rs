@@ -1,9 +1,63 @@
 // Static contract of the not-installed discrimination and the copy-install
 // button in the Omarchy panel. The QML has no test runner; these substring
-// checks pin the load-bearing lines. Expectations are written out by hand.
+// checks pin the load-bearing lines. Expectations are written out by hand,
+// except the plugin id, which is read from manifest.json (see
+// plugin_id_from_manifest): the id is the one fact the host resolves against,
+// so writing it out by hand here would only prove the test and the file agree
+// with each other, not with the manifest.
 static PANEL: &str = include_str!("../omarchy/Panel.qml");
 static MANIFEST: &str = include_str!("../manifest.json");
 static BAR_WIDGET: &str = include_str!("../omarchy/BarWidget.qml");
+static MAKEFILE: &str = include_str!("../Makefile");
+static README: &str = include_str!("../README.md");
+
+/// The plugin id, taken from manifest.json rather than hardcoded. Quickshell's
+/// PluginRegistry.qml registers a plugin under `String(manifest.id)`, and the
+/// bar resolves a shell.json entry against that registry, so the manifest is
+/// the source of truth: a rename that touches only the manifest must move
+/// every surface that names the plugin, and this test is what catches the
+/// surfaces it leaves behind.
+fn plugin_id_from_manifest() -> String {
+    let doc = serde_json::from_str::<serde_json::Value>(MANIFEST)
+        .expect("manifest.json must be valid JSON");
+    doc.get("id")
+        .and_then(|value| value.as_str())
+        .expect("manifest.json must declare a string \"id\"")
+        .to_string()
+}
+
+fn is_id_char(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+}
+
+/// Plugin ids in a line, as `<segment>.meteobar`. The segment must be a path
+/// segment, so a clone URL (`github.com/mryll/meteobar.git`, separated by a
+/// slash) and the MIT credit line (`author: "mryll"`, no plugin id at all) are
+/// not ids and are not collected here.
+fn plugin_id_references(text: &str) -> Vec<(usize, String)> {
+    const NEEDLE: &str = ".meteobar";
+    let mut hits: Vec<(usize, String)> = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let mut from = 0;
+        while let Some(found) = line[from..].find(NEEDLE) {
+            let dot = from + found;
+            let end = dot + NEEDLE.len();
+            from = end;
+            if end < line.len() && is_id_char(line.as_bytes()[end]) {
+                continue; // ".meteobar" followed by more of the same word is not an id
+            }
+            let mut start = dot;
+            while start > 0 && is_id_char(line.as_bytes()[start - 1]) {
+                start -= 1;
+            }
+            if start == dot {
+                continue; // nothing before the dot: a file name, not an id
+            }
+            hits.push((number + 1, line[start..end].to_string()));
+        }
+    }
+    hits
+}
 
 #[test]
 fn a_run_is_marked_not_installed_only_without_an_exit_signal() {
@@ -145,6 +199,89 @@ fn saving_a_location_carries_the_other_settings_across() {
 }
 
 #[test]
+fn every_surface_that_names_the_plugin_carries_the_manifest_id() {
+    let id = plugin_id_from_manifest();
+
+    for (file, text) in [
+        ("manifest.json", MANIFEST),
+        ("Makefile", MAKEFILE),
+        ("README.md", README),
+        ("omarchy/BarWidget.qml", BAR_WIDGET),
+        ("omarchy/Panel.qml", PANEL),
+    ] {
+        let offenders: Vec<String> = plugin_id_references(text)
+            .into_iter()
+            .filter(|(_, reference)| reference != &id)
+            .map(|(line, reference)| format!("  {file}:{line} -> {reference}"))
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "the host registers the plugin under manifest.id (\"{id}\"), but these lines name another id:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    // Presence on each surface, not only the absence of a foreign id: a file
+    // that stopped naming the plugin at all would pass the loop above. These
+    // are the lines a user of this fork actually copies.
+    assert!(
+        MANIFEST.contains(&format!(r#""id": "{id}""#)),
+        "manifest.json must declare the id it is the source of"
+    );
+    assert!(
+        MAKEFILE.contains(&format!("$(OMARCHY_PLUGIN_DIR)/{id}")),
+        "install-omarchy must link the plugin dir under the manifest id, which is the name the host registers"
+    );
+    assert!(
+        MAKEFILE.contains(&format!(r#"{{ "id": "{id}" }}"#)),
+        "the shell.json line the Makefile echoes must be the manifest id, or the write path resolves against an entry that does not exist"
+    );
+    assert!(
+        README.contains(&format!("qs ipc call {id} toggle")),
+        "the documented IPC command must target the id the host knows, otherwise the panel never answers"
+    );
+    assert!(
+        README.contains(&format!("`~/.config/omarchy/plugins/{id}`")),
+        "the plugin dir the README names must be the manifest id"
+    );
+    assert!(
+        README.contains(&format!("`omarchy plugin remove {id}`")),
+        "the documented removal command must name the manifest id"
+    );
+    assert!(
+        README.contains(&format!(r#"{{ "id": "{id}" }}"#)),
+        "the shell.json example must use the manifest id"
+    );
+    for (file, qml) in [("BarWidget.qml", BAR_WIDGET), ("Panel.qml", PANEL)] {
+        assert!(
+            qml.contains(&format!(r#"moduleName: "{id}""#)),
+            "{file} must set moduleName to the manifest id"
+        );
+    }
+    assert!(
+        PANEL.contains(&format!(r#"ipcTarget: "{id}""#)),
+        "Panel.qml must set ipcTarget to the manifest id"
+    );
+}
+
+#[test]
+fn the_mit_credit_is_not_the_plugin_key_and_stays_put() {
+    // An id alignment must not rewrite the credit: the host reads `manifest.id`
+    // for the key and never `author`.
+    let doc = serde_json::from_str::<serde_json::Value>(MANIFEST).unwrap();
+    assert_eq!(
+        doc.get("author").and_then(|value| value.as_str()),
+        Some("mryll"),
+        "author is the MIT credit, not the plugin id"
+    );
+    assert_eq!(
+        doc.get("license").and_then(|value| value.as_str()),
+        Some("MIT"),
+        "the license must stay MIT"
+    );
+}
+
+#[test]
 fn the_location_is_persisted_through_the_bar_facade() {
     // The host injects `bar`, `moduleName` and `settings` into a widget and
     // nothing else (Bar.qml injectProps); the plugin shell API rides on
@@ -155,12 +292,17 @@ fn the_location_is_persisted_through_the_bar_facade() {
         PANEL.contains("var api = root.bar ? root.bar.shell : null"),
         "the persist path must read the facade from bar.shell"
     );
-    // The entry is keyed by the plugin id, which on this fork is
-    // `wenderli.meteobar`; `author: "mryll"` in manifest.json stays as the MIT
-    // credit and is not the key the facade is asked to update.
+    // The entry is keyed by the plugin id the host registers, which is
+    // manifest.id; `author: "mryll"` in manifest.json stays as the MIT credit
+    // and is never the key the facade is asked to update. The expectation is
+    // read from the manifest instead of written out, so the assertion cannot
+    // keep passing after the id it names stops being the one the host knows.
     assert!(
-        PANEL.contains(r#"api.updateEntryInline("wenderli.meteobar", next)"#),
-        "the facade must be asked to update this widget's own entry, under the fork id"
+        PANEL.contains(&format!(
+            r#"api.updateEntryInline("{}", next)"#,
+            plugin_id_from_manifest()
+        )),
+        "the facade must be asked to update this widget's own entry, under the id the host registers"
     );
     assert!(
         !PANEL.contains("property var shell") && !BAR_WIDGET.contains("property var shell"),
