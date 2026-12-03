@@ -402,8 +402,10 @@ Panel {
   // deliberately NOT part of it: if it were, every click on the strip would be a
   // network call, the panel would blank out on the first failure, and the cache
   // key would change for content that is already in memory.
-  readonly property var tabOrder: ["resumo", "hourly", "daily"]
-  readonly property string defaultTab: "resumo"
+  // A tab now names only the series the chart draws; the hero, the summary, the
+  // days band and the footer read the same report whatever the strip says.
+  readonly property var tabOrder: ["temp", "chuva", "vento"]
+  readonly property string defaultTab: "temp"
   property string activeTab: defaultTab
 
   // The widest request the core accepts: clap caps --days at 1..=10 (src/main.rs),
@@ -432,12 +434,9 @@ Panel {
   }
 
   function tabLabel(name) {
-    if (name === "hourly") return "Por hora"
-    // N is what the payload actually carries, not what was asked for: a cached
-    // payload can be shorter than the request, and a tab that promises days it
-    // cannot draw is worse than one that reports what it has.
-    if (name === "daily") return String(dailyEntries.length) + " dias"
-    return "Resumo"
+    if (name === "temp") return "Temperatura"
+    if (name === "chuva") return "Chuva"
+    return "Vento"
   }
 
   // The glance view: the hour you are in and the day you are living, read off
@@ -759,6 +758,63 @@ Panel {
     }
     return toColor(stops[stops.length - 1].color)
   }
+
+  // ---- Chart colours and scales (the panel never invents a colour) ----------
+  // Colours come from the palette the core publishes (AGENTS.md rule 7); nothing
+  // here invents one, so a theme that changes its gauge colour cannot quietly
+  // recolour the chart. Monochrome wins inside the drawing exactly as it does
+  // everywhere else in this file.
+  function chartColor(value) {
+    if (!root.panelColored) return Qt.darker(root.fg, 1.55)
+    if (value) return toColor(value)
+    return root.fg
+  }
+
+  readonly property color chartLine: chartColor(corePalette ? corePalette.chart_line : null)
+  readonly property color chartFill: chartColor(corePalette ? corePalette.chart_fill : null)
+  readonly property color chartWind: chartColor(corePalette ? corePalette.chart_wind : null)
+
+  function chartValue(entry) {
+    if (root.activeTab === "chuva") return entry.precip_pct
+    if (root.activeTab === "vento") return entry.wind_speed
+    return entry.temperature
+  }
+
+  // Rain is an absolute percentage: a 20 % day inside a dry set must still read
+  // as 20 %. Temperature and wind are relative to the values this payload
+  // carries — an absolute range would flatten a calm week into a straight line.
+  function chartExtent() {
+    if (root.activeTab === "chuva") return { lo: 0, hi: 100 }
+    var lo = Number.POSITIVE_INFINITY
+    var hi = Number.NEGATIVE_INFINITY
+    for (var i = 0; i < root.hourlyEntries.length; i = i + 1) {
+      var v = root.chartValue(root.hourlyEntries[i])
+      if (v === null || v === undefined) continue
+      if (v < lo) lo = v
+      if (v > hi) hi = v
+    }
+    if (lo >= hi) return { lo: 0, hi: 1 }
+    var pad = (hi - lo) * 0.12
+    return { lo: lo - pad, hi: hi + pad }
+  }
+
+  // One y for the drawing and for the label: both read the same extent on the
+  // same height, so a mark and its number cannot disagree. A missing value sits
+  // on the baseline, and a value outside the extent is clamped — the drawing and
+  // the label must land on the same line.
+  function valueY(value) {
+    if (value === null || value === undefined) return root.chartHeight - root.chartLabelRoom
+    var extent = root.chartExtent()
+    var drawRoom = root.chartHeight - 2 * root.chartLabelRoom
+    if (drawRoom <= 0) return root.chartHeight / 2
+    var span = extent.hi - extent.lo
+    if (span <= 0) return root.chartHeight - root.chartLabelRoom
+    var t = (Math.max(extent.lo, Math.min(extent.hi, value)) - extent.lo) / span
+    return root.chartHeight - root.chartLabelRoom - t * drawRoom
+  }
+
+  readonly property int chartHeight: Style.space(86)
+  readonly property int chartLabelRoom: Style.space(16)
 
   // Precipitation probability severity, straight off the core's ramp.
   function precipColor(p) {
@@ -1400,110 +1456,16 @@ Panel {
             }
           }
 
-          // ---- Tab strip: the view that swaps, hero and footer stay. ---------
-          // Every tab is on the strip even when its section is empty: a tab that
-          // disappears moves the row the user is aiming at, and an error payload
-          // would take the navigation with it. The whole control is the hit area
-          // (the MouseArea covers the full item), so a click does not have to
-          // land on the glyph itself.
+          // ---- Summary: fixed above the strip (the tab does not touch it) ---------
+          // The current conditions are a report, not a series: the strip only
+          // changes what is drawn between it and the days band.
           Item {
-            width: parent.width
-            height: tabStrip.implicitHeight
-
-            Row {
-              id: tabStrip
-              spacing: Style.space(6)
-
-              Repeater {
-                model: root.tabOrder
-
-                Item {
-                  id: tabItem
-                  required property var modelData
-
-                  readonly property bool isActive: root.activeTab === modelData
-                  readonly property bool isHot: tabHover.containsMouse
-                  // The host's control states, not a hand-picked tint: a selected
-                  // tab must read as the theme's selected state, and a hardcoded
-                  // hex would break on a light theme or on a monochrome colorMode.
-                  // BorderSurface is how every control in this file draws itself
-                  // (the location field above), so the tab inherits the theme's
-                  // border widths, gradients and alphas instead of inventing a line.
-                  readonly property var borderSpec: Border.controlSpec(
-                    isActive ? "selected" : "normal", root.fg, root.tabAccent)
-
-                  width: tabText.implicitWidth + 2 * Style.spacing.controlPaddingX
-                  height: tabText.implicitHeight + 2 * Style.spacing.controlPaddingY
-
-                  BorderSurface {
-                    anchors.fill: parent
-                    color: isActive ? Style.selectedFillFor(root.fg, root.tabAccent)
-                                    : Style.controlFill(false, isHot, root.fg, root.tabAccent)
-                    borderSpec: tabItem.borderSpec
-                    radius: Style.cornerRadius
-                  }
-
-                  Text {
-                    id: tabText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: root.tabLabel(modelData)
-                    color: isActive ? root.tabAccent : Qt.darker(root.fg, 1.4)
-                    font.family: root.fontFam
-                    font.pixelSize: Style.font.bodySmall
-                    font.bold: isActive
-                  }
-
-                  MouseArea {
-                    id: tabHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: function(event) { root.setTab(modelData) }
-                  }
-                }
-              }
-            }
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            visible: !root.hasData && root.errorMessage === ""
-            text: "Fetching forecast…"
-            color: Qt.darker(root.fg, 1.55)
-            font.family: root.fontFam
-            font.pixelSize: Style.font.bodySmall
-            font.italic: true
-          }
-
-          // ---- Tab content: the view that swaps ------------------------------
-          // Only the active tab is instantiated. A Loader rather than
-          // visible: false, because an inactive tab must not keep its Repeater
-          // delegates alive measuring a panel height for content nobody is
-          // reading, and the Column would still count the gap between three
-          // sections. Everything below reads the report that is already parsed:
-          // nothing here calls refresh(), so changing a tab is never a request.
-          Loader {
+            id: summaryFixed
             width: contentScroll.width
-            active: root.activeTab === "resumo"
-            sourceComponent: resumoTab
-          }
+            height: summaryCol.implicitHeight
 
-          Loader {
-            width: contentScroll.width
-            active: root.activeTab === "hourly"
-            sourceComponent: hourlyTab
-          }
-
-          Loader {
-            width: contentScroll.width
-            active: root.activeTab === "daily"
-            sourceComponent: dailyTab
-          }
-
-          Component {
-            id: resumoTab
             Column {
+              id: summaryCol
               width: contentScroll.width
               spacing: Style.space(8)
 
@@ -1587,83 +1549,243 @@ Panel {
             }
           }
 
-          Component {
-            id: hourlyTab
-            Column {
+          // ---- Tab strip: the view that swaps, hero and footer stay. ---------
+          // Every tab is on the strip even when its section is empty: a tab that
+          // disappears moves the row the user is aiming at, and an error payload
+          // would take the navigation with it. The whole control is the hit area
+          // (the MouseArea covers the full item), so a click does not have to
+          // land on the glyph itself.
+          Item {
+            width: parent.width
+            height: tabStrip.implicitHeight
+
+            Row {
+              id: tabStrip
+              spacing: Style.space(6)
+
+              Repeater {
+                model: root.tabOrder
+
+                Item {
+                  id: tabItem
+                  required property var modelData
+
+                  readonly property bool isActive: root.activeTab === modelData
+                  readonly property bool isHot: tabHover.containsMouse
+                  // The host's control states, not a hand-picked tint: a selected
+                  // tab must read as the theme's selected state, and a hardcoded
+                  // hex would break on a light theme or on a monochrome colorMode.
+                  // BorderSurface is how every control in this file draws itself
+                  // (the location field above), so the tab inherits the theme's
+                  // border widths, gradients and alphas instead of inventing a line.
+                  readonly property var borderSpec: Border.controlSpec(
+                    isActive ? "selected" : "normal", root.fg, root.tabAccent)
+
+                  width: tabText.implicitWidth + 2 * Style.spacing.controlPaddingX
+                  height: tabText.implicitHeight + 2 * Style.spacing.controlPaddingY
+
+                  BorderSurface {
+                    anchors.fill: parent
+                    color: isActive ? Style.selectedFillFor(root.fg, root.tabAccent)
+                                    : Style.controlFill(false, isHot, root.fg, root.tabAccent)
+                    borderSpec: tabItem.borderSpec
+                    radius: Style.cornerRadius
+                  }
+
+                  Text {
+                    id: tabText
+                    anchors.centerIn: parent
+                    textFormat: Text.PlainText
+                    text: root.tabLabel(modelData)
+                    color: isActive ? root.tabAccent : Qt.darker(root.fg, 1.4)
+                    font.family: root.fontFam
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: isActive
+                  }
+
+                  MouseArea {
+                    id: tabHover
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: function(event) { root.setTab(modelData) }
+                  }
+                }
+              }
+            }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: !root.hasData && root.errorMessage === ""
+            text: "Fetching forecast…"
+            color: Qt.darker(root.fg, 1.55)
+            font.family: root.fontFam
+            font.pixelSize: Style.font.bodySmall
+            font.italic: true
+          }
+
+          // ---- Chart: the series the strip selects ------------------------------
+          // One widget, three series. Only this block reads the tab: the hero, the
+          // summary, the days band and the footer keep reading the same report, and
+          // nothing here calls refresh(), so a click on the strip repaints the shape.
+          Column {
+            width: contentScroll.width
+            spacing: Style.space(8)
+
+            PanelSectionHeader {
+              visible: root.hourlyEntries.length > 0
+              text: "PROXIMAS " + root.hourlyEntries.length + " HORAS"
+              foreground: root.fg
+              fontFamily: root.fontFam
+            }
+
+            Item {
+              id: chartBlock
               width: contentScroll.width
-              spacing: Style.space(8)
+              height: root.chartHeight
 
-              // ---- Hourly strip: next ~12 hours, evenly distributed columns.
-              PanelSeparator {
-                visible: root.hourlyEntries.length > 0
-                foreground: root.fg
+              readonly property string series: root.activeTab
+
+              // The drawing must follow the tab, the payload and the width: the
+              // values are Text items reading the same scale, so the canvas has
+              // to be repainted when any of the three change.
+              onSeriesChanged: chartCanvas.requestPaint()
+              onWidthChanged: chartCanvas.requestPaint()
+
+              Connections {
+                target: root
+                function onHourlyEntriesChanged() { chartCanvas.requestPaint() }
               }
 
-              PanelSectionHeader {
-                visible: root.hourlyEntries.length > 0
-                text: "NEXT " + root.hourlyEntries.length + " HOURS"
-                foreground: root.fg
-                fontFamily: root.fontFam
+              Canvas {
+                id: chartCanvas
+                anchors.fill: parent
+
+                onPaint: {
+                  var ctx = getContext("2d")
+                  ctx.clearRect(0, 0, chartCanvas.width, chartCanvas.height)
+                  var n = root.hourlyEntries.length
+                  if (n === 0) {
+                    return
+                  }
+                  var column = chartCanvas.width / n
+                  var half = column / 2
+                  var bottom = chartCanvas.height - root.chartLabelRoom
+
+                  if (chartBlock.series === "chuva") {
+                    for (var i = 0; i < n; i = i + 1) {
+                      var p = root.hourlyEntries[i].precip_pct
+                      if (p === null || p === undefined) continue
+                      // Rain keeps the core's ramp: a theme that names it wins, and
+                      // a monochrome panel draws it in its own text colour.
+                      ctx.fillStyle = String(root.precipColor(p))
+                      var top = root.valueY(Math.max(0, Math.min(100, p)))
+                      ctx.fillRect(i * column + column * 0.2, top, column * 0.6, bottom - top)
+                    }
+                    return
+                  }
+
+                  if (chartBlock.series === "vento") {
+                    ctx.strokeStyle = String(root.chartWind)
+                    ctx.lineWidth = Math.max(1.5, Style.space(1.5))
+                    ctx.lineCap = "round"
+                    for (var i = 0; i < n; i = i + 1) {
+                      var entry = root.hourlyEntries[i]
+                      if (entry.wind_direction_deg === null || entry.wind_direction_deg === undefined) continue
+                      ctx.save()
+                      ctx.translate(i * column + half, root.valueY(root.chartValue(entry)))
+                      // Open-Meteo reports where the wind comes FROM (0 = from the
+                      // north), so the arrow is + 180 off the published number: it
+                      // points where the wind goes. Canvas rotate(0) draws along +x,
+                      // which is east on screen, so the drawing angle is that bearing
+                      // minus 90.
+                      ctx.rotate(((entry.wind_direction_deg + 180 - 90) % 360) * Math.PI / 180.0)
+                      var r = Style.space(6)
+                      ctx.beginPath()
+                      ctx.moveTo(-r, 0)
+                      ctx.lineTo(r, 0)
+                      ctx.moveTo(r, 0)
+                      ctx.lineTo(-r * 0.35, -r * 0.35)
+                      ctx.moveTo(r, 0)
+                      ctx.lineTo(-r * 0.35, r * 0.35)
+                      ctx.stroke()
+                      ctx.restore()
+                    }
+                    return
+                  }
+
+                  // Temperature: the line, with the translucent fill under it.
+                  ctx.strokeStyle = String(chartLine)
+                  ctx.lineWidth = Math.max(1.5, Style.space(2))
+                  ctx.beginPath()
+                  ctx.moveTo(half, root.valueY(root.hourlyEntries[0].temperature))
+                  for (var i = 1; i < n; i = i + 1) {
+                    ctx.lineTo(i * column + half, root.valueY(root.hourlyEntries[i].temperature))
+                  }
+                  ctx.stroke()
+
+                  ctx.globalAlpha = 0.18
+                  ctx.fillStyle = String(chartFill)
+                  ctx.lineTo((n - 1) * column + half, bottom)
+                  ctx.lineTo(half, bottom)
+                  ctx.closePath()
+                  ctx.fill()
+                  ctx.globalAlpha = 1.0
+                }
               }
 
-              Item {
-                visible: root.hourlyEntries.length > 0
-                width: parent.width
-                height: Style.space(66)
+              // The values stay Text items: QML cannot measure text inside onPaint,
+              // so a value drawn by the Canvas could not sit on its own mark. The
+              // label uses the same valueY the drawing uses.
+              Repeater {
+                model: root.hourlyEntries
 
-                Repeater {
-                  model: root.hourlyEntries
+                Item {
+                  id: cell
+                  required property var modelData
+                  required property int index
+                  width: parent.width / Math.max(1, root.hourlyEntries.length)
+                  height: parent.height
+                  x: index * width
+                  y: 0
 
-                  Column {
-                    id: hourCell
-                    required property var modelData
-                    required property int index
-                    x: index * (parent.width / Math.max(1, root.hourlyEntries.length))
-                    width: parent.width / Math.max(1, root.hourlyEntries.length)
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: Style.space(4)
+                  Text {
+                    id: cellValue
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: root.valueY(root.chartValue(cell.modelData)) - cellValue.implicitHeight - Style.space(2)
+                    textFormat: Text.PlainText
+                    text: {
+                      var v = root.chartValue(cell.modelData)
+                      if (v === null || v === undefined) return ""
+                      if (root.activeTab === "chuva") return Math.round(v) + "%"
+                      if (root.activeTab === "vento") return Math.round(v)
+                      return Math.round(v) + "°"
+                    }
+                    color: {
+                      if (root.activeTab === "chuva") return root.precipColor(cell.modelData.precip_pct || 0)
+                      if (root.activeTab === "vento") return root.chartWind
+                      return root.chartLine
+                    }
+                    font.family: root.fontFam
+                    font.pixelSize: Style.font.caption
+                  }
 
-                    Text {
-                      anchors.horizontalCenter: parent.horizontalCenter
-                      textFormat: Text.PlainText
-                      text: root.hourLabel(hourCell.modelData.time)
-                      color: Qt.darker(root.fg, 1.55)
-                      font.family: root.fontFam
-                      font.pixelSize: Style.font.caption
-                    }
-                    Text {
-                      anchors.horizontalCenter: parent.horizontalCenter
-                      textFormat: Text.PlainText
-                      text: hourCell.modelData.icon
-                      color: root.fg
-                      font.family: root.fontFam
-                      font.pixelSize: Style.font.iconLarge
-                    }
-                    Text {
-                      textFormat: Text.PlainText
-                      anchors.horizontalCenter: parent.horizontalCenter
-                      text: Math.round(hourCell.modelData.temperature) + "°"
-                      color: root.fg
-                      font.family: root.fontFam
-                      font.pixelSize: Style.font.bodySmall
-                    }
-                    Text {
-                      textFormat: Text.PlainText
-                      anchors.horizontalCenter: parent.horizontalCenter
-                      // Blank placeholder keeps every column the same height.
-                      text: (hourCell.modelData.precip_pct !== null
-                             && hourCell.modelData.precip_pct !== undefined
-                             && hourCell.modelData.precip_pct >= 10)
-                        ? hourCell.modelData.precip_pct + "%" : " "
-                      color: root.precipColor(hourCell.modelData.precip_pct || 0)
-                      font.family: root.fontFam
-                      font.pixelSize: Style.font.caption
-                    }
+                  Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.bottom: parent.bottom
+                    textFormat: Text.PlainText
+                    text: root.hourLabel(cell.modelData.time)
+                    color: Qt.darker(root.fg, 1.55)
+                    font.family: root.fontFam
+                    font.pixelSize: Style.font.caption
                   }
                 }
               }
 
               Text {
+                // Same rule as the fixed summary: an empty series still answers,
+                // and an error wins over a placeholder.
                 visible: root.hasData && root.hourlyEntries.length === 0 && root.errorMessage === ""
                 textFormat: Text.PlainText
                 text: "Sem dados"
@@ -1675,9 +1797,14 @@ Panel {
             }
           }
 
-          Component {
-            id: dailyTab
+          // ---- Days band: fixed below the chart (the tab does not touch it) -------
+          Item {
+            id: daysBand
+            width: contentScroll.width
+            height: daysCol.implicitHeight
+
             Column {
+              id: daysCol
               width: contentScroll.width
               spacing: Style.space(8)
 
