@@ -241,8 +241,8 @@ Both frontends read the same forecast. The core selects the entries one time, so
 The plugin also answers the shell's IPC, so a keybind or a script can drive it without the mouse:
 
 ```bash
-qs ipc call mryll.meteobar toggle    # open or close the panel
-qs ipc call mryll.meteobar refresh   # fetch now, without opening anything
+qs ipc call wenderli.meteobar toggle    # open or close the panel
+qs ipc call wenderli.meteobar refresh   # fetch now, without opening anything
 ```
 
 ### Install the plugin
@@ -253,9 +253,9 @@ From the marketplace, or from this repository directly:
 omarchy plugin add https://github.com/mryll/meteobar.git --enable
 ```
 
-That clones the repository into `~/.config/omarchy/plugins/mryll.meteobar` and
+That clones the repository into `~/.config/omarchy/plugins/wenderli.meteobar` and
 validates the manifest before it is enabled. To remove it later:
-`omarchy plugin remove mryll.meteobar`.
+`omarchy plugin remove wenderli.meteobar`.
 
 The plugin runs the `meteobar` binary from your PATH, so install that too — from the AUR (`yay -S meteobar-bin`) or with `make install PREFIX=~/.local`.
 
@@ -273,7 +273,7 @@ Then add the widget to the bar layout in `~/.config/omarchy/shell.json`:
   "bar": {
     "layout": {
       "right": [
-        { "id": "mryll.meteobar" }
+        { "id": "wenderli.meteobar" }
       ]
     }
   }
