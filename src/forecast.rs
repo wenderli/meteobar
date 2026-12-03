@@ -18,6 +18,10 @@ pub struct HourSlot {
     pub weather_code: u8,
     pub is_day: bool,
     pub precip_pct: Option<u8>,
+    /// Wind, zipped from the parallel arrays: None for the hours an optional
+    /// column does not cover.
+    pub wind_speed: Option<f64>,
+    pub wind_direction_deg: Option<f64>,
 }
 
 /// One daily forecast entry.
@@ -95,6 +99,16 @@ pub fn upcoming_hours(weather: &WeatherData, hours: u8) -> Vec<HourSlot> {
         .iter()
         .map(|p| Some(*p))
         .chain(std::iter::repeat(None));
+    let wind = hourly
+        .wind_speed_10m
+        .iter()
+        .map(|v| Some(*v))
+        .chain(std::iter::repeat(None));
+    let direction = hourly
+        .wind_direction_10m
+        .iter()
+        .map(|v| Some(*v))
+        .chain(std::iter::repeat(None));
 
     hourly
         .time
@@ -102,15 +116,24 @@ pub fn upcoming_hours(weather: &WeatherData, hours: u8) -> Vec<HourSlot> {
         .zip(hourly.temperature_2m.iter())
         .zip(hourly.weather_code.iter())
         .zip(precip)
-        .filter(|(((time, _), _), _)| is_current_or_future(time, now.as_deref()))
+        .zip(wind)
+        .zip(direction)
+        .filter(|(((((time, _), _), _), _), _)| is_current_or_future(time, now.as_deref()))
         .take(hours as usize)
         .map(
-            |(((time, temperature), weather_code), precip_pct)| HourSlot {
-                time: time.clone(),
-                temperature: *temperature,
-                weather_code: *weather_code,
-                is_day: is_daylight(time, weather),
-                precip_pct,
+            |(
+                ((((time, temperature), weather_code), precip_pct), wind_speed),
+                wind_direction_deg,
+            )| {
+                HourSlot {
+                    time: time.clone(),
+                    temperature: *temperature,
+                    weather_code: *weather_code,
+                    is_day: is_daylight(time, weather),
+                    precip_pct,
+                    wind_speed,
+                    wind_direction_deg,
+                }
             },
         )
         .collect()
@@ -205,6 +228,8 @@ mod tests {
                 temperature_2m: vec![11.0, 11.5, 12.0, 12.5, 12.0, 11.0, 10.0],
                 weather_code: vec![3, 3, 3, 2, 2, 1, 0],
                 precipitation_probability: vec![0, 0, 10, 10, 20, 20, 30],
+                wind_speed_10m: vec![8.0, 9.0, 11.0, 12.0, 10.0, 7.0, 6.0],
+                wind_direction_10m: vec![240.0, 245.0, 250.0, 255.0, 250.0, 245.0, 240.0],
             }),
             timezone: "Europe/Berlin".into(),
             utc_offset_seconds: Some(7200),
@@ -272,5 +297,33 @@ mod tests {
             }
         }
         assert_eq!(upcoming_hours(&weather, 3).len(), 3);
+    }
+
+    /// Hour slots carry wind, zipped from the parallel arrays rather than
+    /// indexed (AGENTS.md rule 16): the in-progress hour is the third entry of
+    /// the fixture, so its wind is the third value.
+    #[test]
+    fn hour_slots_carry_wind_from_the_zipped_arrays() {
+        let slots = upcoming_hours(&fixture(), 2);
+        assert_eq!(slots[0].wind_speed, Some(11.0));
+        assert_eq!(slots[0].wind_direction_deg, Some(250.0));
+    }
+
+    /// A cached payload whose wind column is shorter than its time column yields
+    /// None for the hours it does not cover, instead of panicking.
+    #[test]
+    fn a_shorter_wind_column_yields_none_instead_of_panicking() {
+        let mut weather = fixture();
+        if let Some(hourly) = weather.hourly.as_mut() {
+            hourly.wind_speed_10m.truncate(3);
+            hourly.wind_direction_10m.truncate(3);
+        }
+        let slots = upcoming_hours(&weather, 5);
+        assert_eq!(slots.len(), 5);
+        assert_eq!(slots[0].wind_speed, Some(11.0));
+        assert_eq!(slots[1].wind_speed, None);
+        assert_eq!(slots[1].wind_direction_deg, None);
+        // The rest of that hour is untouched.
+        assert_eq!(slots[1].temperature, 12.5);
     }
 }
