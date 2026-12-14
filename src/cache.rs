@@ -93,13 +93,16 @@ pub struct CacheKey {
     pub units: String,
     pub days: u8,
     pub hours: u8,
+    /// The hourly columns the payload was fetched with. A cached entry can only
+    /// answer for the field set it carries, so this is a key component too.
+    pub fields: String,
 }
 
 impl CacheKey {
     pub fn canonical(&self) -> String {
         format!(
-            "{}|units:{}|days:{}|hours:{}",
-            self.location, self.units, self.days, self.hours
+            "{}|units:{}|days:{}|hours:{}|fields:{}",
+            self.location, self.units, self.days, self.hours, self.fields
         )
     }
 
@@ -304,11 +307,24 @@ mod tests {
     use super::*;
 
     fn test_key(location: &str, units: &str, days: u8, hours: u8) -> CacheKey {
+        test_key_with_fields(location, units, days, hours, "")
+    }
+
+    /// The field set is a component of the descriptor like the other four, so the
+    /// helper takes it as an argument instead of hardcoding one.
+    fn test_key_with_fields(
+        location: &str,
+        units: &str,
+        days: u8,
+        hours: u8,
+        fields: &str,
+    ) -> CacheKey {
         CacheKey {
             location: location.to_string(),
             units: units.to_string(),
             days,
             hours,
+            fields: fields.to_string(),
         }
     }
 
@@ -505,8 +521,62 @@ mod tests {
     fn the_request_key_still_carries_days_as_a_component() {
         assert_eq!(
             test_key("loc:Berlin", "metric", 10, 0).canonical(),
-            "loc:Berlin|units:metric|days:10|hours:0"
+            "loc:Berlin|units:metric|days:10|hours:0|fields:"
         );
+    }
+
+    /// The requested hourly columns are a component of the descriptor too: the
+    /// cached payload can only answer for the field set it was fetched with, so
+    /// a run that asks for wind must never read a payload that has none.
+    #[test]
+    fn the_hourly_field_set_is_part_of_the_canonical_descriptor() {
+        let without = "temperature_2m,weather_code,precipitation_probability";
+        let with = "temperature_2m,weather_code,precipitation_probability,wind_speed_10m,wind_direction_10m";
+        assert_eq!(
+            test_key_with_fields("loc:Berlin", "metric", 3, 12, without).canonical(),
+            "loc:Berlin|units:metric|days:3|hours:12|fields:temperature_2m,weather_code,precipitation_probability"
+        );
+        assert_ne!(
+            test_key_with_fields("loc:Berlin", "metric", 3, 12, without).digest(),
+            test_key_with_fields("loc:Berlin", "metric", 3, 12, with).digest()
+        );
+    }
+
+    /// Asserted through `fetch_or_cached` — the path that actually serves — the
+    /// way the days cap cross-serve is.
+    #[test]
+    fn a_payload_cached_before_wind_was_requested_is_never_served_to_a_wind_run() {
+        let without = "temperature_2m,weather_code,precipitation_probability";
+        let with = "temperature_2m,weather_code,precipitation_probability,wind_speed_10m,wind_direction_10m";
+        let dir = temp_dir("fields-cross-serve");
+        let without_key = test_key_with_fields("loc:Berlin", "metric", 3, 12, without);
+        let with_key = test_key_with_fields("loc:Berlin", "metric", 3, 12, with);
+        let without_cache =
+            Cache::with_dir(dir.clone(), &without_key, Duration::from_secs(MIN_TTL_SECS));
+        let with_cache = Cache::with_dir(dir.clone(), &with_key, Duration::from_secs(MIN_TTL_SECS));
+        assert_ne!(
+            without_cache.file_name, with_cache.file_name,
+            "the two requests must not share a cache file"
+        );
+
+        let (data, _) = without_cache
+            .fetch_or_cached(|| Ok("payload-no-wind".into()))
+            .unwrap();
+        assert_eq!(data, "payload-no-wind");
+
+        let (data, freshness) = with_cache
+            .fetch_or_cached(|| Ok("payload-with-wind".into()))
+            .unwrap();
+        assert_eq!(
+            data, "payload-with-wind",
+            "the wind run read the pre-wind payload"
+        );
+        assert!(
+            !freshness.stale,
+            "a fresh pre-wind payload must not serve a wind run"
+        );
+
+        fs::remove_dir_all(&dir).ok();
     }
 
     /// A `--days 10` run must never be served the payload written by a `--days 7`

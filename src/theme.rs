@@ -14,6 +14,12 @@ pub struct ThemeColors {
     pub yellow: String,
     pub orange: String,
     pub error: String,
+    /// Chart series roles. They are their own keys rather than aliases of the
+    /// semantic ones: a chart that read `yellow` would change colour whenever a
+    /// theme changed its gauge colour. Their default is Google's chart palette.
+    pub chart_line: String,
+    pub chart_fill: String,
+    pub chart_wind: String,
 }
 
 impl Default for ThemeColors {
@@ -27,6 +33,9 @@ impl Default for ThemeColors {
             yellow: "#e5c07b".into(),
             orange: "#d19a66".into(),
             error: "#e06c75".into(),
+            chart_line: "#fbbc04".into(),
+            chart_fill: "#fbbc04".into(),
+            chart_wind: "#4285f4".into(),
         }
     }
 }
@@ -220,6 +229,18 @@ impl ThemeColors {
         }
         if let Some(error) = first(&["red", "color1"]) {
             colors.error = error;
+        }
+        // Chart roles resolve on their own keys only. A theme that does not name
+        // one keeps the Google default; pywal has no chart slots at all and so
+        // never reaches here.
+        for role in ["chart_line", "chart_fill", "chart_wind"] {
+            if let Some(color) = first(&[role]) {
+                match role {
+                    "chart_line" => colors.chart_line = color,
+                    "chart_fill" => colors.chart_fill = color,
+                    _ => colors.chart_wind = color,
+                }
+            }
         }
         colors
     }
@@ -809,5 +830,46 @@ color1 = "#111111"
         // Without a background there is nothing to blend against.
         let no_bg = ThemeColors::from_toml("foreground = \"#a9b1d6\"\n");
         assert_eq!(no_bg.dim, ThemeColors::default().dim);
+    }
+
+    /// Chart roles are their own keys, not aliases of `yellow`. The semantic
+    /// gauges already read `yellow`, so a chart that borrowed it would change
+    /// colour every time a theme changed its gauge colour.
+    #[test]
+    fn chart_roles_are_their_own_keys_and_default_to_the_google_colors() {
+        let colors = ThemeColors::from_map(&parse_toml_flat(MODERN_THEME));
+        assert_eq!(colors.chart_line, "#fbbc04");
+        assert_eq!(colors.chart_fill, "#fbbc04");
+        assert_eq!(colors.chart_wind, "#4285f4");
+    }
+
+    /// A theme that names a chart role wins over the default; the role it does
+    /// not name keeps its default.
+    #[test]
+    fn a_theme_that_names_a_chart_role_wins_over_the_default() {
+        let colors = ThemeColors::from_map(&parse_toml_flat(
+            "chart_line = \"#ff0000\"\nchart_wind = \"#00ff00\"\n",
+        ));
+        assert_eq!(colors.chart_line, "#ff0000");
+        assert_eq!(colors.chart_wind, "#00ff00");
+        assert_eq!(colors.chart_fill, "#fbbc04");
+    }
+
+    /// pywal has no chart slots, so it must never move the chart colours.
+    #[test]
+    fn a_pywal_theme_never_contributes_chart_roles() {
+        let json = r##"{"special":{"background":"#1a1b26","foreground":"#a9b1d6"},"colors":{"color3":"#ffcc00","color4":"#00ccff"}}"##;
+        let colors = ThemeColors::from_pywal_json(json);
+        assert_eq!(colors.yellow, "#ffcc00");
+        assert_eq!(colors.chart_line, "#fbbc04");
+        assert_eq!(colors.chart_wind, "#4285f4");
+    }
+
+    /// A malformed chart role is ignored like every other theme key: nothing
+    /// reaches the panel, and the default survives it.
+    #[test]
+    fn a_malformed_chart_role_keeps_its_default() {
+        let colors = ThemeColors::from_map(&parse_toml_flat("chart_line = \"notacolor\"\n"));
+        assert_eq!(colors.chart_line, "#fbbc04");
     }
 }

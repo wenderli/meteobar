@@ -103,6 +103,11 @@ pub struct DailyForecast {
     pub uv_index_max: Vec<f64>,
 }
 
+/// The hourly columns the request names. They are part of the cache key, so
+/// this must stay the single source for both the URL and the key.
+pub const HOURLY_FIELDS: &str =
+    "temperature_2m,weather_code,precipitation_probability,wind_speed_10m,wind_direction_10m";
+
 #[derive(Serialize, Deserialize, Clone)]
 pub struct HourlyForecast {
     pub time: Vec<String>,
@@ -110,6 +115,11 @@ pub struct HourlyForecast {
     pub weather_code: Vec<u8>,
     #[serde(default)]
     pub precipitation_probability: Vec<u8>,
+    // Optional: a payload cached before wind was requested carries neither key.
+    #[serde(default)]
+    pub wind_speed_10m: Vec<f64>,
+    #[serde(default)]
+    pub wind_direction_10m: Vec<f64>,
 }
 
 #[derive(Deserialize)]
@@ -471,7 +481,8 @@ pub fn fetch_weather(
     );
 
     if hours > 0 {
-        url.push_str("&hourly=temperature_2m,weather_code,precipitation_probability");
+        url.push_str("&hourly=");
+        url.push_str(HOURLY_FIELDS);
     }
 
     // Sent unconditionally, including for the API's own defaults: the request
@@ -518,6 +529,9 @@ fn validate_hourly(h: &HourlyForecast) -> Result<(), String> {
     if h.temperature_2m.len() != len || h.weather_code.len() != len {
         return Err("hourly forecast vectors have mismatched lengths".into());
     }
+    // Optional columns are not checked: the selection zips them, so a cached
+    // payload whose wind column is shorter than its time column is a hole to
+    // render as null, not an error (AGENTS.md rule 16).
     Ok(())
 }
 
@@ -638,5 +652,35 @@ mod tests {
         for body in cases {
             assert!(ipinfo(body).is_err(), "{body} must not resolve");
         }
+    }
+
+    /// A cache payload written before the wind columns were requested carries
+    /// neither. It must still deserialize, with the columns empty, so the panel
+    /// can read the entry until its TTL expires.
+    #[test]
+    fn a_hourly_payload_without_wind_columns_deserializes_with_them_empty() {
+        let json = r#"{"time":["2026-08-20T15:00"],"temperature_2m":[12.0],"weather_code":[3],"precipitation_probability":[10]}"#;
+        let hourly: HourlyForecast = serde_json::from_str(json).unwrap();
+        assert!(hourly.wind_speed_10m.is_empty());
+        assert!(hourly.wind_direction_10m.is_empty());
+    }
+
+    /// The wind columns are not in Open-Meteo's default hourly set, so the
+    /// request has to name them explicitly like every other block does.
+    #[test]
+    fn the_hourly_request_asks_for_the_wind_columns() {
+        assert_eq!(
+            HOURLY_FIELDS,
+            "temperature_2m,weather_code,precipitation_probability,wind_speed_10m,wind_direction_10m"
+        );
+    }
+
+    /// An optional column is allowed to be shorter than `time`: the selection
+    /// zips it, so a length mismatch is not an error here (AGENTS.md rule 16).
+    #[test]
+    fn a_shorter_wind_column_is_not_an_hourly_validation_error() {
+        let json = r#"{"time":["2026-08-20T15:00","2026-08-20T16:00","2026-08-20T17:00"],"temperature_2m":[12.0,12.5,12.0],"weather_code":[3,2,1],"precipitation_probability":[10,20,30],"wind_speed_10m":[11.0]}"#;
+        let hourly: HourlyForecast = serde_json::from_str(json).unwrap();
+        assert!(validate_hourly(&hourly).is_ok());
     }
 }

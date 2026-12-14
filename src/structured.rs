@@ -51,6 +51,10 @@ pub struct Palette {
     pub temp_warm: String,
     /// Precipitation probability ramp, ascending by `pct`.
     pub precip_ramp: Vec<RampStop>,
+    /// Chart series roles, published so the panel never re-derives a colour.
+    pub chart_line: String,
+    pub chart_fill: String,
+    pub chart_wind: String,
 }
 
 impl Palette {
@@ -62,6 +66,9 @@ impl Palette {
             temp_cold: colors.temp_cold(),
             temp_warm: colors.temp_warm(),
             precip_ramp: colors.precip_ramp(),
+            chart_line: colors.chart_line.clone(),
+            chart_fill: colors.chart_fill.clone(),
+            chart_wind: colors.chart_wind.clone(),
         }
     }
 }
@@ -144,6 +151,10 @@ pub struct HourlyEntry {
     pub description: &'static str,
     /// Precipitation probability, 0-100.
     pub precip_pct: Option<u8>,
+    /// Wind. Numbers, not text: the panel decides how a value is drawn, and the
+    /// cardinal name stays `format::degrees_to_cardinal`.
+    pub wind_speed: Option<f64>,
+    pub wind_direction_deg: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -295,6 +306,8 @@ fn build_hourly(
                 icon: icon_info.icon,
                 description: icon_info.description,
                 precip_pct: slot.precip_pct,
+                wind_speed: slot.wind_speed,
+                wind_direction_deg: slot.wind_direction_deg,
             }
         })
         .collect()
@@ -389,6 +402,8 @@ mod tests {
                 temperature_2m: vec![11.0, 11.5, 12.0, 12.5, 12.0, 11.0, 10.0],
                 weather_code: vec![3, 3, 3, 2, 2, 1, 0],
                 precipitation_probability: vec![0, 0, 10, 10, 20, 20, 30],
+                wind_speed_10m: vec![8.0, 9.0, 11.0, 12.0, 10.0, 7.0, 6.0],
+                wind_direction_10m: vec![240.0, 245.0, 250.0, 255.0, 250.0, 245.0, 240.0],
             }),
             timezone: "Europe/Berlin".into(),
             utc_offset_seconds: Some(7200),
@@ -810,5 +825,93 @@ mod tests {
         };
         assert_ne!(Units::metric().cache_tag(), mixed.cache_tag());
         assert_ne!(Units::imperial().cache_tag(), mixed.cache_tag());
+    }
+
+    /// The panel draws the chart, so the wind values have to come from the core.
+    /// It publishes numbers, never a pre-rendered arrow: the panel decides how a
+    /// number is drawn.
+    #[test]
+    fn hourly_entries_publish_wind() {
+        let out = build_test(
+            &fixture(),
+            "X",
+            2,
+            4,
+            &IconSet::Nerd,
+            Units::metric(),
+            fresh_cache(),
+        );
+        assert_eq!(out.hourly[0].wind_speed, Some(11.0));
+        assert_eq!(out.hourly[0].wind_direction_deg, Some(250.0));
+    }
+
+    /// An hour past the end of a cached wind column publishes null for the wind
+    /// only: the temperature and the rain chance of that same hour keep their
+    /// values, and nothing panics on the shorter array.
+    #[test]
+    fn an_hour_without_wind_publishes_null_for_wind_only() {
+        let mut weather = fixture();
+        if let Some(hourly) = weather.hourly.as_mut() {
+            hourly.wind_speed_10m.truncate(3);
+            hourly.wind_direction_10m.truncate(3);
+        }
+        let out = build_test(
+            &weather,
+            "X",
+            2,
+            4,
+            &IconSet::Nerd,
+            Units::metric(),
+            fresh_cache(),
+        );
+        assert_eq!(out.hourly[1].wind_speed, None);
+        assert_eq!(out.hourly[1].wind_direction_deg, None);
+        assert_eq!(out.hourly[1].temperature, 12.5);
+        assert_eq!(out.hourly[1].precip_pct, Some(10));
+    }
+
+    /// The panel reads the published JSON, so a wind hour must serialize its
+    /// number and a missing one its null — not a zero the chart would draw.
+    #[test]
+    fn a_wind_hour_serializes_its_value_and_a_missing_one_its_null() {
+        let out = build_test(
+            &fixture(),
+            "X",
+            2,
+            4,
+            &IconSet::Nerd,
+            Units::metric(),
+            fresh_cache(),
+        );
+        let json = serde_json::to_string(&out.hourly[0]).unwrap();
+        assert!(json.contains("\"wind_speed\":11.0"), "got: {json}");
+        assert!(json.contains("\"wind_direction_deg\":250.0"), "got: {json}");
+
+        let mut weather = fixture();
+        if let Some(hourly) = weather.hourly.as_mut() {
+            hourly.wind_speed_10m.truncate(3);
+            hourly.wind_direction_10m.truncate(3);
+        }
+        let out = build_test(
+            &weather,
+            "X",
+            2,
+            4,
+            &IconSet::Nerd,
+            Units::metric(),
+            fresh_cache(),
+        );
+        let json = serde_json::to_string(&out.hourly[1]).unwrap();
+        assert!(json.contains("\"wind_speed\":null"), "got: {json}");
+    }
+
+    /// The chart colors are the core palette: the panel must not re-derive them,
+    /// so the three series roles are published with the rest of the palette.
+    #[test]
+    fn the_palette_publishes_the_three_chart_roles() {
+        let palette = Palette::from_theme(&ThemeColors::default());
+        assert_eq!(palette.chart_line, "#fbbc04");
+        assert_eq!(palette.chart_fill, "#fbbc04");
+        assert_eq!(palette.chart_wind, "#4285f4");
     }
 }

@@ -196,6 +196,7 @@ fn main() {
         units: units.cache_tag(),
         days: cli.days,
         hours: cli.hours,
+        fields: cache_fields(&cli),
     };
     let cache = cache::Cache::new(&cache_key);
     let result = fetch_weather_pipeline(&cli, &client, &units, &cache, &cache_key);
@@ -353,6 +354,17 @@ fn cache_location_descriptor(cli: &Cli) -> String {
         }
     }
     "auto".to_string()
+}
+
+/// The field set the hourly block is asked for. A cached payload can only answer
+/// for the columns it was fetched with, so this is part of the key, not a filter
+/// applied afterwards.
+fn cache_fields(cli: &Cli) -> String {
+    if cli.hours == 0 {
+        String::new()
+    } else {
+        api::HOURLY_FIELDS.to_string()
+    }
 }
 
 fn fetch_weather_pipeline(
@@ -600,6 +612,19 @@ mod tests {
         let cli = Cli::try_parse_from(["meteobar", "--no-color", "--location", "Berlin"]).unwrap();
         assert_eq!(cli.no_color, Some(NoColorScope::All));
         assert_eq!(cli.location.as_deref(), Some("Berlin"));
+    }
+
+    /// The cache key must carry the requested hourly field set: a payload cached
+    /// without wind cannot answer a run that draws a wind series.
+    #[test]
+    fn the_cache_key_carries_the_requested_hourly_field_set() {
+        let cli = Cli::try_parse_from(args(&["meteobar", "--hours", "12"])).unwrap();
+        assert_eq!(cache_fields(&cli), api::HOURLY_FIELDS);
+
+        // Without hours there is no hourly block at all, so the descriptor must
+        // not claim a field set the payload never carried.
+        let no_hours = Cli::try_parse_from(args(&["meteobar", "--hours", "0"])).unwrap();
+        assert_eq!(cache_fields(&no_hours), "");
     }
 
     #[test]
