@@ -19,11 +19,11 @@ install-omarchy:
 	@command -v meteobar >/dev/null 2>&1 || \
 		echo "warning: meteobar not found on PATH — the widget will show an explicit error until it is installed (make install, or make install PREFIX=~/.local)"
 	mkdir -p "$(OMARCHY_PLUGIN_DIR)"
-	ln -sfT "$(abspath .)" "$(OMARCHY_PLUGIN_DIR)/mryll.meteobar"
-	@echo "Linked $(OMARCHY_PLUGIN_DIR)/mryll.meteobar -> $(abspath .)"
-	@echo 'Now add { "id": "mryll.meteobar" } to the bar layout in ~/.config/omarchy/shell.json'
+	ln -sfT "$(abspath .)" "$(OMARCHY_PLUGIN_DIR)/wenderli.meteobar"
+	@echo "Linked $(OMARCHY_PLUGIN_DIR)/wenderli.meteobar -> $(abspath .)"
+	@echo 'Now add { "id": "wenderli.meteobar" } to the bar layout in ~/.config/omarchy/shell.json'
 
 uninstall-omarchy:
-	rm -f "$(OMARCHY_PLUGIN_DIR)/mryll.meteobar"
+	rm -f "$(OMARCHY_PLUGIN_DIR)/wenderli.meteobar"
 
 .PHONY: build install uninstall install-omarchy uninstall-omarchy
